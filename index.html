@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Reboque de Motos — Corrigido</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  :root { --brand:#2196F3; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; background:#f6f7fb; color:#222; }
+  header { background:var(--brand); color:#fff; padding:14px 16px; font-size:18px; font-weight:700; text-align:center; }
+  .container { padding:14px; max-width:720px; margin:0 auto; }
+  .section-title { font-weight:700; margin:6px 0 2px; font-size:14px; color:#444; }
+  .row { margin-bottom:10px; }
+  .btn { width:100%; padding:12px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-size:16px; font-weight:600; cursor:pointer; box-shadow:0 2px 6px rgba(0,0,0,.1); }
+  .btn.secondary { background:#e9eef6; color:#0b0f1a; }
+  .input-group { position:relative; }
+  input[type="text"] {
+    width:100%; padding:12px 12px; font-size:16px; border:1px solid #cfd7e3; border-radius:10px; background:#fff;
+  }
+  .suggestions {
+    position:absolute; top:100%; left:0; right:0; background:#fff; border:1px solid #d7deea; border-top:none;
+    z-index:1000; max-height:220px; overflow:auto; border-bottom-left-radius:10px; border-bottom-right-radius:10px;
+    box-shadow:0 8px 16px rgba(0,0,0,.06);
+  }
+  .suggestion-item { padding:10px 12px; cursor:pointer; display:flex; align-items:center; gap:8px; }
+  .suggestion-item small { color:#5c6370; }
+  .suggestion-item:hover { background:#f2f6fb; }
+  .pill { display:inline-block; padding:8px 10px; border-radius:999px; background:#eef4ff; color:#184079; font-size:14px; font-weight:600; }
+  #map { height:60vh; width:100%; border-radius:12px; background:#dfe6f2; }
+  #resultado {
+    margin-top:12px; font-size:16px; font-weight:700; text-align:center; white-space:pre-line; background:#fff; border:1px solid #e4e9f3;
+    border-radius:12px; padding:12px;
+  }
+  .grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  @media (min-width:768px){ #map{height:65vh;} }
+</style>
+</head>
+<body>
+<header>🚚 Reboque de Motos</header>
+
+<div class="container">
+  <div class="row">
+    <div class="section-title">Local de partida</div>
+    <div class="grid-2">
+      <button id="btnGps" class="btn" type="button">📡 Usar minha localização atual</button>
+      <span class="pill" id="statusGps" style="display:none;">Localização definida</span>
+    </div>
+    <div class="input-group" style="margin-top:8px;">
+      <input type="text" id="partida" placeholder="Ou digite o endereço da partida" autocomplete="off">
+      <div id="sugestoes-partida" class="suggestions" style="display:none;"></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="section-title">Local da moto (coleta)</div>
+    <div class="input-group">
+      <input type="text" id="coleta" placeholder="Digite o endereço da coleta" autocomplete="off">
+      <div id="sugestoes-coleta" class="suggestions" style="display:none;"></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="section-title">Local de entrega</div>
+    <div class="input-group">
+      <input type="text" id="entrega" placeholder="Digite o endereço da entrega" autocomplete="off">
+      <div id="sugestoes-entrega" class="suggestions" style="display:none;"></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <button id="btnCalcular" class="btn" type="button">🚦 Calcular Rota</button>
+  </div>
+
+  <div id="resultado"></div>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  // --------------------
+  // CONFIG / HELPERS
+  // --------------------
+  const ORS_KEY = "eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6ImQzZWFhZjZiNzJiNjQ1ZWM4MjU2NmJjODIyMDgyODI5IiwiaCI6Im11cm11cjY0In0=";
+  const UF = {
+    "Acre":"AC","Alagoas":"AL","Amapá":"AP","Amazonas":"AM","Bahia":"BA","Ceará":"CE",
+    "Distrito Federal":"DF","Espírito Santo":"ES","Goiás":"GO","Maranhão":"MA","Mato Grosso":"MT",
+    "Mato Grosso do Sul":"MS","Minas Gerais":"MG","Pará":"PA","Paraíba":"PB","Paraná":"PR",
+    "Pernambuco":"PE","Piauí":"PI","Rio de Janeiro":"RJ","Rio Grande do Norte":"RN","Rio Grande do Sul":"RS",
+    "Rondônia":"RO","Roraima":"RR","Santa Catarina":"SC","São Paulo":"SP","Sergipe":"SE","Tocantins":"TO"
+  };
+  const el = id => document.getElementById(id);
+
+  // Mapa
+  const map = L.map('map').setView([-15.78, -47.93], 5);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:'&copy; OpenStreetMap' }).addTo(map);
+
+  let rotaLayer = null;
+  let partidaCoord = null;
+  let gpsCoord = null;
+
+  function toRad(v){ return v*Math.PI/180; }
+  function haversineKm(a, b){
+    if(!a || !b) return Number.POSITIVE_INFINITY;
+    const [lon1, lat1] = a, [lon2, lat2] = b;
+    const R = 6371;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const s = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+    return 2*R*Math.asin(Math.sqrt(s));
+  }
+
+  function ufFromState(state){ return UF[state] || state || ""; }
+  function shortLabelFromNominatim(item){
+    const a = item.address || {};
+    const bairro = a.suburb || a.neighbourhood || a.quarter || a.village || a.hamlet || a.district || "";
+    const cidade = a.city || a.town || a.municipality || a.village || a.county || "";
+    const uf = ufFromState(a.state);
+    const parts = [];
+    if(bairro) parts.push(bairro);
+    if(cidade) parts.push(cidade);
+    if(uf) parts.push(uf);
+    const label = parts.filter(Boolean).join(", ");
+    return label || (item.display_name || "Endereço");
+  }
+
+  async function nominatimSearch(q, anchor){
+    const url = new URL("https://nominatim.openstreetmap.org/search");
+    url.searchParams.set("format","jsonv2");
+    url.searchParams.set("addressdetails","1");
+    url.searchParams.set("countrycodes","br");
+    url.searchParams.set("limit","10");
+    url.searchParams.set("accept-language","pt-BR");
+    url.searchParams.set("q", q);
+    const res = await fetch(url.toString(), { headers:{ "Accept":"application/json" } });
+    const data = await res.json();
+    if(anchor){
+      data.sort((i1, i2) => {
+        const a1 = [parseFloat(i1.lon), parseFloat(i1.lat)];
+        const a2 = [parseFloat(i2.lon), parseFloat(i2.lat)];
+        return haversineKm(anchor, a1) - haversineKm(anchor, a2);
+      });
+    }
+    return data;
+  }
+
+  function setupAutocomplete(inputId, listId, anchorGetter){
+    const input = el(inputId), box = el(listId);
+    function hide(){ box.style.display = "none"; box.innerHTML = ""; }
+    function show(){ box.style.display = "block"; }
+
+    input.addEventListener("input", async () => {
+      input.dataset.lon = ""; input.dataset.lat = "";
+      const q = input.value.trim();
+      if(q.length < 3){ hide(); return; }
+      const anchor = anchorGetter();
+      const results = await nominatimSearch(q, anchor);
+      box.innerHTML = "";
+      results.slice(0,8).forEach(item => {
+        const li = document.createElement("div");
+        li.className = "suggestion-item";
+        const label = shortLabelFromNominatim(item);
+        const distKm = anchor ? haversineKm(anchor, [parseFloat(item.lon), parseFloat(item.lat)]) : null;
+        li.innerHTML = `<span>📍</span><div style="display:flex;flex-direction:column;"><span>${label}</span>${distKm!=null ? `<small>~${distKm.toFixed(1)} km</small>` : ``}</div>`;
+        li.addEventListener("click", () => {
+          input.value = label;
+          input.dataset.lon = item.lon;
+          input.dataset.lat = item.lat;
+          hide();
+        });
+        box.appendChild(li);
+      });
+      show();
+    });
+
+    document.addEventListener("click", (e) => { if(!box.contains(e.target) && e.target !== input) hide(); });
+  }
+
+  const getAnchor = () => partidaCoord || gpsCoord || [map.getCenter().lng, map.getCenter().lat];
+
+  setupAutocomplete("partida", "sugestoes-partida", getAnchor);
+  setupAutocomplete("coleta", "sugestoes-coleta", getAnchor);
+  setupAutocomplete("entrega", "sugestoes-entrega", getAnchor);
+
+  // GPS button
+  el("btnGps").addEventListener("click", () => {
+    if(!navigator.geolocation){ alert("Seu dispositivo não suporta geolocalização."); return; }
+    navigator.geolocation.getCurrentPosition((pos)=>{
+      gpsCoord = [pos.coords.longitude, pos.coords.latitude];
+      partidaCoord = gpsCoord.slice();
+      el("statusGps").style.display = "inline-block";
+      el("partida").value = "📡 Minha localização atual";
+      el("partida").dataset.lon = partidaCoord[0];
+      el("partida").dataset.lat = partidaCoord[1];
+      map.setView([partidaCoord[1], partidaCoord[0]], 14);
+      el("coleta").focus();
+    }, (err)=>{
+      alert("Não foi possível obter sua localização: " + err.message);
+    }, { enableHighAccuracy:true, timeout:10000 });
+  });
+
+  if(navigator.geolocation){
+    navigator.geolocation.getCurrentPosition((pos)=>{
+      gpsCoord = [pos.coords.longitude, pos.coords.latitude];
+      map.setView([gpsCoord[1], gpsCoord[0]], 13);
+    }, ()=>{}, { maximumAge:60000 });
+  }
+
+  // ORS route helper
+  async function orsRouteGeoJSON(coords){
+    const res = await fetch("https://api.openrouteservice.org/v2/directions/driving-car/geojson", {
+      method:"POST",
+      headers:{
+        "Authorization": ORS_KEY,
+        "Content-Type":"application/json"
+      },
+      body: JSON.stringify({ coordinates: coords })
+    });
+    const data = await res.json();
+    const dist = data.features[0]?.properties?.summary?.distance ?? 0;
+    return { geojson:data, distance:dist };
+  }
+
+  async function ensureCoordsFromInput(inputEl){
+    const lon = parseFloat(inputEl.dataset.lon), lat = parseFloat(inputEl.dataset.lat);
+    if(!isNaN(lon) && !isNaN(lat)) return [lon, lat];
+    const q = inputEl.value.trim();
+    if(!q) throw new Error("Endereço vazio.");
+    const data = await nominatimSearch(q, getAnchor());
+    if(!data.length) throw new Error("Endereço não encontrado: " + q);
+    return [parseFloat(data[0].lon), parseFloat(data[0].lat)];
+  }
+
+  function drawMultiSegments(t1, t2, t3){
+    if(rotaLayer) map.removeLayer(rotaLayer);
+    // USAR featureGroup para ter getBounds()
+    rotaLayer = L.featureGroup([
+      L.geoJSON(t1.geojson, { style:{ color:'#1e88e5', weight:5 } }),
+      L.geoJSON(t2.geojson, { style:{ color:'#43a047', weight:5 } }),
+      L.geoJSON(t3.geojson, { style:{ color:'#e53935', weight:5 } })
+    ]).addTo(map);
+
+    // proteger caso bounds não exista
+    try{
+      const bounds = rotaLayer.getBounds();
+      if(bounds && bounds.isValid && bounds.isValid()) map.fitBounds(bounds.pad(0.08));
+      else map.fitBounds([[t1.geojson.bbox?.[1] || -34, t1.geojson.bbox?.[0] || -58],[t2.geojson.bbox?.[3] || 5, t2.geojson.bbox?.[2] || -34]]);
+    }catch(e){
+      console.warn("Não foi possível calcular bounds automaticamente:", e);
+    }
+  }
+
+  // Calcular click
+  el("btnCalcular").addEventListener("click", async ()=>{
+    const partidaInput = el("partida"), coletaInput = el("coleta"), entregaInput = el("entrega");
+    if(!partidaInput.value || !coletaInput.value || !entregaInput.value){ alert("Preencha partida, coleta e entrega."); return; }
+    try{
+      const p = partidaCoord || await ensureCoordsFromInput(partidaInput);
+      partidaCoord = p;
+      const c = await ensureCoordsFromInput(coletaInput);
+      const e = await ensureCoordsFromInput(entregaInput);
+
+      const t1 = await orsRouteGeoJSON([p, c]);
+      const t2 = await orsRouteGeoJSON([c, e]);
+      const t3 = await orsRouteGeoJSON([e, p]);
+
+      drawMultiSegments(t1, t2, t3);
+
+      const km1 = t1.distance/1000, km2 = t2.distance/1000, km3 = t3.distance/1000;
+      const total = km1 + km2 + km3;
+      let preco = 75; if(total > 30) preco += (total - 30) * 2.5;
+
+      el("resultado").textContent =
+`🚘 Partida → Coleta: ${km1.toFixed(1)} km
+🏍️ Coleta → Entrega: ${km2.toFixed(1)} km
+🏠 Entrega → Partida: ${km3.toFixed(1)} km
+——————————————
+📏 Total: ${total.toFixed(1)} km
+💰 Preço: R$ ${preco.toFixed(2)}`;
+
+    }catch(err){
+      console.error(err);
+      alert("Erro: " + err.message);
+    }
+  });
+</script>
+</body>
+</html>
